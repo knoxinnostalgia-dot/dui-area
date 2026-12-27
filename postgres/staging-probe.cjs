@@ -1,6 +1,7 @@
 'use strict'
 // Staging connection preflight ONLY; no business API, no fixtures, no migrations.
 const http=require('node:http')
+const {renderTransport}=require('./render-ingress.cjs')
 const tls=require('node:tls')
 const {databaseOptions}=require('./gateway.cjs')
 const {Pool}=require('pg')
@@ -53,8 +54,7 @@ function listener(host){
     }
     // No DB query triggered by this endpoint, no connection metadata.
     if(req.url==='/ingress-check'){
-      const h=req.headers
-      const ready=h['x-forwarded-proto']==='https'&&!h.forwarded&&(!h['x-forwarded-host']||h['x-forwarded-host']===h.host)&&!h['x-forwarded-user']
+      const ready=renderTransport(req)
       return res.end(JSON.stringify({transportAccepted:ready,businessApi:'disabled'}))
     }
     res.end('{"stagingProbe":"ready","businessApi":"disabled"}')

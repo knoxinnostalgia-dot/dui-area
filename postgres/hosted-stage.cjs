@@ -59,7 +59,14 @@ function compose(settings,runtime,enrollment,{transport=directTls,exchange}={}){
         rate(req);fail(req.headers.origin===origin&&req.headers['content-type']==='application/json')
         const d=await readCommand(req);fail(d.action==='login'&&settings.allowedShops.includes(d.store))
         const start=auth.begin({store:d.store,till:d.till,invitation:d.invitation||undefined,sku:d.sku||undefined})
-        res.setHeader('Set-Cookie',start.cookie)
+        const old=getCookie(req.headers,'__Host-dui')
+        if(old){
+          const [shop,secret]=old.split('.')
+          if(settings.allowedShops.includes(shop)&&/^[a-f0-9]{64}$/.test(secret||'')){
+            try{await api.execute(shop,secret,{action:'logout'})}catch(e){if(![401,403].includes(e.status))throw e}
+          }
+        }
+        res.setHeader('Set-Cookie',[cookie('__Host-dui','',0),cookie('__Host-dui-ready','',0),start.cookie])
         return json(res,{location:start.location})
       }
       if(req.method==='GET'&&u.pathname==='/auth/callback'){
@@ -97,11 +104,7 @@ function compose(settings,runtime,enrollment,{transport=directTls,exchange}={}){
     }catch(e){res.statusCode=e.status||400;json(res,{message:'Request declined'})}
   }
 }
-function renderTransport(req){
-  // Render docs guarantee HTTP is redirected to HTTPS at ingress and TLS terminates there.
-  // Must be confirmed on actual deployment before toggling the gate; never trust a forwarded identity or Host override.
-  return req.headers['x-forwarded-proto']==='https'&&!req.headers.forwarded&&(!req.headers['x-forwarded-host']||req.headers['x-forwarded-host']===req.headers.host)&&!req.headers['x-forwarded-user']
-}
+const {renderTransport}=require('./render-ingress.cjs')
 function environment(e){
   fail(e.DUI_STAGING_ONLY==='synthetic'&&e.DUI_RENDER_EDGE_REVIEWED==='approved-staging-only'&&e.RENDER==='true')
   const host=e.RENDER_EXTERNAL_HOSTNAME||''

@@ -36,9 +36,11 @@ test('synthetic hosted POS: HTTPS shell, OAuth exchange, QR, session, real retai
       });q.on('error',reject);q.end(body?JSON.stringify(body):undefined)
     })
   }
-  const shell=await request('/?sku=TEA');assert.equal(shell.status,200);assert.match(shell.body,/SYNTHETIC STAGING ONLY/);assert.match(shell.body,/stage-terminal.js/);assert.doesNotMatch(shell.body,/name="password"/)
+  const shell=await request('/?sku=TEA');assert.equal(shell.status,200);assert.match(shell.body,/SYNTHETIC STAGING ONLY/);assert.match(shell.body,/stage-terminal.js/);assert.match(shell.headers['content-security-policy'],/script-src 'self'/);assert.match(shell.headers['content-security-policy'],/frame-ancestors 'none'/);assert.doesNotMatch(shell.body,/name="password"/)
   assert.equal((await request('/postgres/local.cjs')).status,404)
   assert.equal((await request('/api',{action:'workspace',store:shop.shop})).status,401)
+  assert.equal((await request('/api',{action:'login',store:shop.shop,till:'Main'},{authorization:'Bearer invalid'})).status,403)
+  assert.equal((await request('/api',{action:'workspace',store:shop.shop},{'x-forwarded-user':'owner'})).status,401)
   assert.equal((await request('/auth/start',{action:'login',store:another.shop,till:'Main'})).status,403)
   assert.equal((await request('/auth/start',{action:'login',store:shop.shop,till:'Main'},{origin:'https://other.invalid'})).status,403)
   const start=await request('/auth/start',{action:'login',store:shop.shop,till:'Main',invitation:shop.invitation,sku:'TEA'})
@@ -48,6 +50,9 @@ test('synthetic hosted POS: HTTPS shell, OAuth exchange, QR, session, real retai
   assert.equal(callback.status,303);assert.equal(callback.headers.location,'/');assert.ok(cookies.has('__Host-dui'))
   const session=await request('/auth/session',{action:'resume'});assert.equal(session.status,200);assert.equal(session.body.sku,'TEA')
   assert.equal((await request('/auth/session',{action:'resume'})).status,401)
+  const issuedCookie=cookies.get('__Host-dui')
+  assert.match(issuedCookie,/^[a-f0-9-]{36}\.[a-f0-9]{64}$/)
+  assert.equal((await request('/api',{action:'workspace',store:shop.shop,sessionTag:session.body.sessionTag},{cookie:'__Host-dui='+shop.shop+'.'+'0'.repeat(64)})).status,401)
   const call=(action,args={})=>request('/api',{action,store:session.body.store,sessionTag:session.body.sessionTag,...args})
   assert.equal((await call('workspace')).status,200)
   const product=await call('product',{requestId:id(),revision:0,name:'Tea',sku:'TEA',price:100,unitCost:40,stock:2,category:'Drinks',reorder:1});assert.equal(product.status,200)
@@ -58,7 +63,26 @@ test('synthetic hosted POS: HTTPS shell, OAuth exchange, QR, session, real retai
   assert.deepEqual((await call('sale',payload)).body,sale.body)
   const workspace=(await call('workspace')).body.data;assert.equal(workspace.products[0].stock,1);assert.equal(workspace.sales.length,1)
   assert.equal((await call('workspace',{store:another.shop})).status,401)
-  assert.equal((await call('logout')).status,200);assert.equal((await call('workspace')).status,401)
+  assert.equal((await request('/api',{action:'workspace',store:shop.shop,sessionTag:session.body.sessionTag},{origin:'https://untrusted.invalid'})).status,403)
+  assert.equal((await call('workspace',{sessionTag:'wrong'})).status,401)
+  assert.equal((await request('/api',JSON.parse('{"action":"workspace","__proto__":{"poison":1}}'))).status,400)
+  const hostileName='<img src=x onerror=alert(1)>',hostileSku="X' OR '1'='1"
+  assert.equal((await call('product',{requestId:id(),revision:3,name:hostileName,sku:hostileSku,price:100,unitCost:40,stock:1,category:'Drinks',reorder:1})).status,200)
+  const afterPayload=(await call('workspace')).body.data
+  assert.equal(afterPayload.products.length,2);assert.ok(afterPayload.products.some(p=>p.name===hostileName&&p.sku===hostileSku))
+  // No SQL command executed by crafted strings; previous sale retained.
+  assert.equal(afterPayload.sales.length,1)
+  // Starting a fresh provider sign-in revokes the previous browser session
+  // before redirect. A stolen/replayed prior cookie cannot keep using it.
+  const restart=await request('/auth/start',{action:'login',store:shop.shop,till:'Main'})
+  assert.equal(restart.status,200)
+  assert.equal((await request('/api',{action:'workspace',store:shop.shop,sessionTag:session.body.sessionTag},{cookie:'__Host-dui='+issuedCookie})).status,401)
+  const nextUrl=new URL(restart.body.location);nonce=nextUrl.searchParams.get('nonce');challenge=nextUrl.searchParams.get('code_challenge')
+  assert.equal((await request('/auth/callback?state='+nextUrl.searchParams.get('state')+'&code=test')).status,303)
+  const nextSession=await request('/auth/session',{action:'resume'});assert.equal(nextSession.status,200)
+  const newCookie=cookies.get('__Host-dui'),nextBody={store:shop.shop,sessionTag:nextSession.body.sessionTag}
+  assert.equal((await request('/api',{...nextBody,action:'logout'})).status,200)
+  assert.equal((await request('/api',{...nextBody,action:'workspace'},{cookie:'__Host-dui='+newCookie})).status,401)
 })
 test('Render adapter refuses absent review, fake transport and origin/identity overrides',()=>{
   assert.throws(()=>environment({}))
