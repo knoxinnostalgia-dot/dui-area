@@ -1,0 +1,56 @@
+# Zero-cost hosted staging — preflight only
+
+This is a **connection probe**, not the POS website. It does not open any store, expose a demo or issue credentials. Production remains closed under RELEASE.md.
+
+## Provisioning (only in the isolated Neon Free project)
+
+1. Select Singapore and create a new database named `dui_staging_<suffix>`; never reuse a business database.
+2. Create a dedicated login `dui_staging_probe` with random unique password through the secure secret manager or provider console. Apply the following **only inside the isolated staging project**, using a separate migration administrator. The probe login must not have any role membership; revoke memberships or create the login using SQL rather than the provider default privileged-role creation flow. Review the effective grants first:
+
+```sql
+ALTER ROLE dui_staging_probe NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- Verify the probe is not the owner of the database or public schema.
+-- If needed, revoke any explicit CREATE grant from the probe.
+-- Grant only CONNECT to the staging database, no retail schema/table access.
+```
+
+3. Supply the five `DUI_STAGING_*` environment variables listed below privately in the service secret manager. A probe needs only direct Neon host/database/login/password; it does not use pooled login credentials and refuses a non-Neon host or production-looking name. TLS hostname/certificate verification is mandatory. The process checks its verified TLS socket and queries only metadata in a READ ONLY transaction; it fails closed for elevated roles, memberships, CREATE access, wrong database/user, or access to the retail schema.
+
+- `DUI_STAGING_PROBE_ONLY=synthetic`
+- `DUI_STAGING_DB_HOST` (direct Neon hostname, no URL)
+- `DUI_STAGING_DB_NAME` (must start with `dui_staging_`)
+- `DUI_STAGING_DB_USER=dui_staging_probe`
+- `DUI_STAGING_DB_PASSWORD` (secret, 20+ characters)
+- Optional `DUI_STAGING_DB_CA`: explicit trusted provider CA PEM; otherwise uses Node default trust certificates.
+
+Local preflight: Node 24, `npm ci --ignore-scripts`, then `node postgres/staging-probe.cjs`. It binds loopback only by default. Request `http://127.0.0.1:8794/healthz`; no other route exists. For a separately approved Render Free staged probe, choose Singapore, set `DUI_STAGING_RENDER=1`; the runtime checks Render-provided `RENDER=true`, exact external hostname, and port. Build command `npm ci --ignore-scripts`; start command `node postgres/staging-probe.cjs`. Leave auto-deploy OFF, no paid upgrades/payment method. Use default TCP check, verify the HTTPS `/healthz` route manually. An incoming health request never triggers a database query. The only success response is `{"stagingProbe":"ready","businessApi":"disabled"}`. This proves connectivity, not retail readiness. Restart on configuration changes; the health state reflects startup only.
+
+## Stop before the retail route
+
+Render explicitly terminates HTTPS at its edge and forwards HTTP to the app (https://render.com/docs/web-services). Existing `gateway.cjs` requires an actual TLS socket and refuses forwarded identity; do not fake the socket or merely trust client-supplied forwarded headers. The staging ingress contract needs independent review and deployed verification, including HTTPS redirect and header spoofing tests. Neon Free connections use certificate-verified TLS on a public endpoint; production's private network requirement is not met by the free tiers.
+
+Existing `terminal.js` sends a password form to the local API, while the hosted gateway expects a fresh RFC 9068 access JWT containing exact issuer, audience, client_id, scope dui:session, jti, subject and short lifetime. Choose a real configured issuer with authorization code/PKCE, state/nonce, MFA and staff invite/revocation. Do not reuse local password fixtures or accept ID tokens, mint test users on a public route, or store tokens in the browser. Provider configuration and separate restricted operator process must be completed before exposing authenticated retail routes.
+
+After review, test the isolated synthetic shops through the actual hosted entrypoint: wrong origin/host, replay, revoked staff, cross-shop access, simultaneous tills, duplicate sales/refunds, stock consistency, backups, and HTTPS QR on iPhone. Only then consider separate production authorization. No live business records are needed for this preflight.
+
+## Auth integration candidate
+
+Auth0 Free is a candidate, not yet configured. Officially supports RFC9068 access token profile (https://auth0.com/blog/jwt-access-tokens-profiles-now-in-ga/) and authorization code + PKCE with a confidential-client secret (https://support.auth0.com/center/s/article/combining-pkce-and-a-client-secret-for-auth0-applications). Configure a regular Web Application and an API (RS256, RFC9068, five-minute maximum token lifetime, scope dui:session, user grants only), exact staging callback URL /auth/callback, no refresh tokens, no password or client credentials grants. Disable public registrations, and confirm MFA/retention/free plan support. Use protected provider secret management and pinned public signing keys. The helper hosted-oauth.cjs implements authorization URL + PKCE, single-use browser-bound state, confidential code exchange, ID token nonce verification and independent access JWT verification. It never returns the ID token as API authorization, and the access token is returned to a trusted server caller, never browser. No real issuer/provider is validated. Auth0 may issue aud arrays when openid scope is requested; the current gateway requires one exact audience. Verify the actual staging access token claims before integrating. The stage Auth0 profile accepts only the exact configured POS audience, or an array of exactly two distinct values consisting of the POS audience and that same issuer's /userinfo; all other claims are unchanged. The production default remains strict single-audience.
+
+Run node --test postgres/hosted-oauth.test.cjs postgres/staging-probe.test.cjs. Synthetic tests verify state, cookie binding, PKCE, nonce, replay, expiration, invalid audience and denied network/role config. The helper has no HTTP listener: it must be integrated into a reviewed gateway and frontend callback/activation route after actual issuer setup. The existing direct TLS release gate stays unchanged.
+
+## Complete staging composition (still review-gated)
+
+The new hosted-stage.cjs composes the existing retail gateway/service with the OAuth callback and the same UI; direct TLS remains the production handler default. A staging-only Render adapter accepts the platform's exact HTTPS indicator and exact host, rejects conflicting forwarded/identity headers, and will not bind a listener until `DUI_RENDER_EDGE_REVIEWED=approved-staging-only` is explicitly set, `DUI_STAGING_ONLY=synthetic`, the onrender hostname matches, two distinct least-privilege roles have verified PostgreSQL TLS and exactly their expected membership, and the shop UUID allowlist is provided. This is NOT proof of Render ingress integrity. Start with reviewed-only `render-staging-review.yaml` (free plan, Singapore, no auto deploy, health-only start command, no real data). Run HTTPS GET /healthz and /ingress-check; ordinary HTTPS must be accepted, HTTP must redirect to HTTPS even if forged forwarded-proto=https, forged proto/forwarded-host/identity must not gain routing or identity privileges. If the platform does not satisfy those assumptions or any request can bypass its edge, stop; do not toggle the gate. Do not rely on a public header alone as authentication.
+
+### Exact isolated database setup
+- Create a separate database in the empty Neon staging project, e.g. `dui_staging_duipos`. First verify the database is empty and cluster roles don't exist. PostgreSQL 16+ is required.
+- As separate project migration administrator (never in web service), execute `postgres/001.sql`, `002.sql`, and `003.sql` in order, followed by `staging-roles.sql`. Do not apply localAuth. Do not run in any other project or database. The SQL creates four login roles with no passwords, grants only direct CONNECT and explicitly SET-only membership in corresponding non-login role for runtime, identity and operator. Probe has no membership. If a migration fails, stop; do not run a destructive reset or grant privileged roles to fix it.
+- Use a private psql interactive session with TLS verification and `\password dui_staging_runtime`, `\password dui_staging_identity`, `\password dui_staging_operator`, `\password dui_staging_probe` to set independently generated strong credentials; do not grant neon_superuser, share passwords or put them in command lines/git/chat. Confirm exact grants via pg_roles/pg_auth_members and test all access boundaries. Keep migration and operator passwords entirely out of Render.
+- After creating the test-only external identity provider and its synthetic users, identify the exact issuer-qualified subject (not email). In a private terminal with `DUI_STAGING_ONLY=synthetic`, `DUI_STAGING_DB_HOST`, `DUI_STAGING_DB_NAME`, `DUI_OPERATOR_PASSWORD`, `DUI_ISSUER` set securely, run `node postgres/stage-operator.cjs provision "Synthetic Shop" <verified-provider-subject>`. Keep the invitation private; it expires after 24h. Provision separate cashier/manager synthetic subjects via invite. Do not use any real employee data.
+- Only after reviewed ingress test and approved true staging deployment, configure Render with `DUI_STAGING_ONLY=synthetic`, `DUI_RENDER_EDGE_REVIEWED=approved-staging-only`, `DUI_ORIGIN=https://<actual-service>.onrender.com`, `DUI_AUTH_PROFILE=auth0-rfc9068`, `DUI_ISSUER`, `DUI_AUDIENCE`, `DUI_CLIENT_ID`, `DUI_CLIENT_SECRET`, `DUI_JWKS` (trusted public keys JSON), `DUI_STAGING_SHOPS` (comma-separated permitted synthetic shop UUIDs), `DUI_STAGING_DB_HOST`, `DUI_STAGING_DB_NAME`, `DUI_RUNTIME_PASSWORD`, `DUI_IDENTITY_PASSWORD`. Switch start command manually to `node postgres/hosted-stage.cjs`; use TCP health check, auto deploy off. No operator or database administrator key in Render.
+- The browser goes to the existing site, enters shop UUID, till and optional one-time invitation, then signs in through the configured identity provider. A server callback validates token claims and creates the scoped POS session. JWTs are not stored in the browser. QR SKU survives external sign-in and resolves in the authorized store catalog. Provider login is forced each time, local POS logout revokes its session; full federated logout, identity recovery and account management are not implemented. No production release.
+
+### What was tested
+`node --test postgres/hosted-stage.test.cjs postgres/hosted-oauth.test.cjs postgres/staging-probe.test.cjs`: actual local HTTPS shell and OAuth callback with synthetic issuer, in-memory PostgreSQL, state and PKCE, cookie exchange, SKU continuity, product/shift/sale/duplicate retry, wrong origin/shop denial and logout. All tests passed. Existing direct TLS tests also pass. This does NOT validate Neon service grants, actual identity provider, Render host headers, mobile device/camera, distributed rate limiting, or recovery.

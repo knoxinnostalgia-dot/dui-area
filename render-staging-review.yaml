@@ -1,0 +1,26 @@
+# REVIEW ONLY. Do not import without approval; this intentionally cannot start a retail listener.
+# Initial deployment verifies Render edge and Neon least-privilege connection, no real data.
+services:
+  - type: web
+    name: dui-pos-staging
+    runtime: node
+    region: singapore
+    plan: free
+    autoDeployTrigger: off
+    buildCommand: npm ci --ignore-scripts
+    startCommand: node postgres/staging-probe.cjs
+    envVars:
+      - key: NODE_VERSION
+        value: "24.18.1"
+      - key: DUI_STAGING_PROBE_ONLY
+        value: synthetic
+      - key: DUI_STAGING_RENDER
+        value: "1"
+      - key: DUI_STAGING_DB_HOST
+        sync: false
+      - key: DUI_STAGING_DB_NAME
+        sync: false
+      - key: DUI_STAGING_DB_USER
+        value: dui_staging_probe
+      - key: DUI_STAGING_DB_PASSWORD
+        sync: false

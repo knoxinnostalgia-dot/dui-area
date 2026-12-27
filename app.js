@@ -1174,6 +1174,16 @@ window.addEventListener('storage',e=>{
 function boot(){
   if(connected){
     signIn()
+    if(document.documentElement.hasAttribute('data-hosted-stage')){
+      DuiSession.resume().then(async session=>{
+        if(!session)return
+        await online(async()=>{
+          view='Register';await hydrate()
+          if(!cashier()&&!state.products.length)go('Overview')
+          if(session.sku){try{scan(session.sku)}catch(e){fail(e)}}
+        })
+      }).catch(()=>signIn('Sign-in expired. Please sign in again.'))
+    }
     window.addEventListener('offline',()=>{if(account&&!retry)notice('Offline. Your draft is in memory. Reconnect to save changes.')})
     return
   }

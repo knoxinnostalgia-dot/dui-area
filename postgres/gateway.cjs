@@ -23,10 +23,16 @@ function databaseOptions({host,database,user,password,ca}){
   return {host,database,user,password,port:5432,ssl:{ca,servername:host,rejectUnauthorized:true,minVersion:'TLSv1.2'},
     connectionTimeoutMillis:5000,statement_timeout:10000,idle_in_transaction_session_timeout:15000,max:8}
 }
-function handler(settings,runtime,enrollment){
+function exactAudience(value,expected,issuer,allowAuth0Userinfo=false){
+  if(value===expected)return true
+  if(!allowAuth0Userinfo)return false
+  const userinfo=new URL('/userinfo',issuer).href
+  return Array.isArray(value)&&value.length===2&&new Set(value).size===2&&value.includes(expected)&&value.includes(userinfo)&&expected!==userinfo
+}
+function createApi(settings,runtime,enrollment,{allowAuth0Userinfo=false}={}){
   const {origin,issuer,audience,clientId,keys}=config(settings)
   const accept=identity(enrollment)
-  const api=service(runtime,async({jwt,invitation},shop)=>{
+  return service(runtime,async({jwt,invitation},shop)=>{
     let p
     try{
       const {payload,protectedHeader}=await jwtVerify(jwt,keys,{algorithms:['ES256','RS256'],issuer,audience,typ:'at+jwt',
@@ -34,12 +40,20 @@ function handler(settings,runtime,enrollment){
       check(typeof protectedHeader.kid==='string'&&protectedHeader.kid.length,401)
       p=payload
     }catch{check(false,401)}
-    check(p.client_id===clientId&&p.exp>p.iat&&p.exp-p.iat<=300&&p.aud===audience&&
+    check(p.client_id===clientId&&p.exp>p.iat&&p.exp-p.iat<=300&&exactAudience(p.aud,audience,issuer,allowAuth0Userinfo)&&
       [p.sub,p.jti].every(v=>typeof v==='string'&&v.trim()&&v.length<=255)&&
       typeof p.scope==='string'&&p.scope.split(' ').includes('dui:session'),401)
     return accept(shop,p,invitation)
   })
-  const tag=secret=>digest('dui-session:'+secret)
+}
+const tag=secret=>digest('dui-session:'+secret)
+const directTls=req=>req.socket.encrypted&&['TLSv1.2','TLSv1.3'].includes(req.socket.getProtocol())
+function handler(settings,runtime,enrollment){
+  return apiHandler(settings,createApi(settings,runtime,enrollment),directTls)
+}
+// Only the reviewed staging composition may supply a distinct transport guard.
+function apiHandler(settings,api,transport){
+  const {origin}=config(settings)
   const buckets=new Map()
   return async(req,res)=>{
     res.setHeader('Cache-Control','no-store')
@@ -49,7 +63,7 @@ function handler(settings,runtime,enrollment){
     const cookie=value=>res.setHeader('Set-Cookie','__Host-dui='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+(value?28800:0))
     try{
       const h=req.headers
-      check(req.socket.encrypted&&['TLSv1.2','TLSv1.3'].includes(req.socket.getProtocol())&&
+      check(transport(req)&&
         h.host===new URL(origin).host&&h.origin===origin&&req.url==='/api'&&req.method==='POST'&&h['content-type']==='application/json',403)
       const now=Math.floor(Date.now()/60000),ip=req.socket.remoteAddress
       for(const [k,b] of buckets)if(b.minute!==now)buckets.delete(k)
@@ -85,4 +99,4 @@ function handler(settings,runtime,enrollment){
     }
   }
 }
-module.exports={handler,databaseOptions,config}
+module.exports={handler,databaseOptions,config,createApi,apiHandler,tag,directTls,exactAudience}
