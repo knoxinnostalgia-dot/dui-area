@@ -1,0 +1,72 @@
+'use strict'
+const test=require('node:test'),assert=require('node:assert/strict')
+const {randomUUID}=require('node:crypto'),{DatabaseSync}=require('node:sqlite')
+const {createService,migrate}=require('../server.cjs')
+const {repository}=require('../repository.cjs')
+const pos=require('../store'),ins=require('../insights')
+test('shop workspace protects costs, separates tills and deduplicates receipts and returns',t=>{
+  const service=createService(':memory:'),password=randomUUID(),store='Local'
+  t.after(()=>service.close())
+  service.initialize(store,'owner',password)
+  const login=(login,till='Front')=>service.login({store,login,till,password})
+  const send=(actor,action,revision,data={})=>service.execute(actor,{action,revision,...data})
+  const owner=login('owner')
+  send(owner,'addUser',0,{login:'desk',role:'cashier',password})
+  const desk=login('desk'),back=login('desk','Back')
+  send(owner,'product',0,{name:'Tea',sku:'T',category:'Drinks',price:100,unitCost:40,reorder:2,stock:5})
+  send(desk,'openShift',1,{amount:1000})
+  send(back,'openShift',2,{amount:200})
+  const workspace=a=>send(a,'workspace').data
+  const p=workspace(desk).products[0]
+  assert.equal(p.unitCost,undefined)
+  assert.equal(workspace(owner).products[0].unitCost,40)
+  for(const action of ['report','product','settings','backup','refund'])assert.throws(()=>send(desk,action,3),{status:403})
+  const cart={items:[{id:p.id,quantity:2,price:1}],customer:'Walk in',note:'Gift',discount:10}
+  send(desk,'hold',3,cart)
+  assert.equal(workspace(back).held.length,0)
+  const id=workspace(desk).held[0].id
+  assert.throws(()=>send(back,'resume',4,{id,items:[]}),{status:403})
+  assert.equal(send(desk,'resume',4,{id,items:[]}).result.note,'Gift')
+  const pay={...cart,requestId:randomUUID(),method:'Cash',received:200,total:1}
+  const sale=send(desk,'sale',5,pay)
+  assert.equal(sale.result.total,180)
+  assert.deepEqual(send(desk,'sale',5,pay),sale)
+  assert.throws(()=>send(desk,'sale',5,{...pay,discount:20}),{status:409})
+  const ret={id:sale.result.id,quantities:[1],requestId:randomUUID()}
+  const refund=send(owner,'refund',6,ret)
+  assert.deepEqual(send(owner,'refund',6,ret),refund)
+  assert.equal(workspace(owner).sales.length,1)
+  assert.equal(workspace(desk).sales.length,0)
+  assert.equal(workspace(desk).products[0].stock,4)
+  assert.equal(workspace(desk).shifts[0].summary.expected,1090)
+  assert.equal(workspace(back).shifts[0].summary.expected,200)
+  assert.equal(send(owner,'report',7,{period:'Today'}).revenue,90)
+  const close=send(desk,'closeShift',7,{amount:1089}).result
+  assert.equal(close.expected,1090)
+  assert.equal(close.discrepancy,-1)
+  assert.equal(send(back,'status').drawer.expected,200)
+})
+test('Yangon midnight starts the next shop day even from a different device zone',()=>{
+  const s={settings:{timeZone:'Asia/Yangon'}}
+  assert.equal(ins.clock(s,'2026-01-31T17:29:59Z').getDate(),31)
+  assert.equal(ins.clock(s,'2026-01-31T17:30:00Z').getDate(),1)
+})
+test('upgrade rolls back every shop on invalid data and verifies legacy sale lines on success',t=>{
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  db.exec('CREATE TABLE stores(id TEXT PRIMARY KEY,snapshot TEXT,revision INTEGER); PRAGMA user_version=2')
+  const state=pos.read(null,true)
+  state.cart=pos.emptyCart()
+  pos.adjust(state,state.products.find(p=>p.stock>2).id,2)
+  const sale=pos.checkout(state,'Cash',pos.totals(state).total)
+  pos.refund(state,sale.id,[1])
+  const snapshot=JSON.stringify(state)
+  db.prepare("INSERT INTO stores VALUES('A',?,7),('B','invalid',1)").run(snapshot)
+  assert.throws(()=>migrate(db))
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,2)
+  assert.equal(db.prepare("SELECT snapshot FROM stores WHERE id='A'").get().snapshot,snapshot)
+  db.prepare("UPDATE stores SET snapshot=? WHERE id='B'").run(snapshot)
+  migrate(db)
+  for(const id of ['A','B'])assert.deepEqual(repository(db).load(id),pos.read(snapshot,false))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[])
+})

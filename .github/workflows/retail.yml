@@ -1,0 +1,38 @@
+name: Dui release checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  retail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run test:pg
+      - run: npm run test:release
+      - name: Native PostgreSQL and logical recovery drill
+        shell: bash
+        run: |
+          set -euo pipefail
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --rm -d --name dui-test -e POSTGRES_PASSWORD -e POSTGRES_DB=dui_disposable -p 127.0.0.1:55439:5432 postgres:17
+          trap 'docker stop dui-test' EXIT
+          for attempt in {1..60}; do
+            if docker exec dui-test pg_isready -h 127.0.0.1 -U postgres -d dui_disposable; then break; fi
+            sleep 1
+          done
+          DUI_TEST_NATIVE=1 DUI_TEST_PASSWORD="$POSTGRES_PASSWORD" node --test postgres/test.cjs
+          docker exec dui-test pg_dump -U postgres -Fc -f /tmp/dui.dump dui_disposable
+          docker exec dui-test createdb -U postgres dui_restore
+          docker exec dui-test pg_restore --exit-on-error -U postgres -d dui_restore /tmp/dui.dump
+          docker exec dui-test psql -U postgres -d dui_restore -v ON_ERROR_STOP=1 -c 'DELETE FROM dui.sessions'
+          docker exec -i dui-test psql -U postgres -d dui_restore -v ON_ERROR_STOP=1 < postgres/verify.sql
+          test "$(docker exec dui-test psql -U postgres -d dui_restore -Atc 'SELECT count(*) FROM dui.events')" = 2

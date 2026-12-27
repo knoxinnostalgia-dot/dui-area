@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "jose": "6.3.1",
+    "pg": "8.23.1"
+  },
+  "private": true,
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4"
+  },
+  "scripts": {
+    "demo": "node demo.cjs",
+    "test": "node --test tests/*.cjs",
+    "pilot:pg": "node postgres/local.cjs",
+    "smoke:pg": "node browser-smoke.cjs --postgres",
+    "test:release": "node --test postgres/release.test.cjs",
+    "test:pg": "node --test postgres/test.cjs postgres/http.test.cjs"
+  }
+}

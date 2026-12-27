@@ -1,0 +1,43 @@
+@media screen{
+html[data-access] body{padding:0}
+html[data-access] #top{display:none}
+.access{height:100%;display:grid;grid-template-columns:minmax(0,1fr) minmax(410px,1fr);overflow:auto;background:#fcfbf6}
+.entrance{display:flex;flex-direction:column;justify-content:space-between;padding:clamp(32px,5vw,92px);color:white;background:#191a20}
+.wordmark{display:flex;align-items:center;font-size:34px;letter-spacing:-.06em;gap:9px;font-weight:760}
+.entrance p,.entrance small{color:#ffcf63}
+.entrance p{font:600 12px Inter;letter-spacing:.15em;margin-bottom:18px}
+.sign-copy h1{font-size:clamp(58px,7.5vw,130px);line-height:.97;letter-spacing:-.052em}
+.shopprint{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.shopprint i{display:block;aspect-ratio:1;background:#eeebe9 url(assets/catalog.webp) no-repeat;background-size:400% 400%}
+.shopprint i:nth-child(1){background-position:0 0}
+.shopprint i:nth-child(2){background-position:100% 0}
+.shopprint i:nth-child(3){background-position:33.333% 33.333%}
+.shopprint{color:#ffbf24;margin-top:40px;max-width:480px}
+.access-panel{display:grid;place-items:center;padding:34px}
+#login{width:min(100%,380px);display:grid;gap:16px}
+#login h2{font-size:34px;letter-spacing:-.05em}
+#login p{font-size:14px}
+#login label{display:grid;gap:6px;font-size:13px;font-weight:620}
+#login input,#login button{min-height:46px}
+#login button{margin-top:4px}
+#login small{margin-top:-9px}
+.auth-error{color:#ad3733}
+.secure-team{margin-top:20px}
+.secure-team .list-row{font-size:14px}
+#connection{margin:0;padding:9px 16px;background:#ffefc6;color:#562c17;font-size:14px}
+#connection button{margin-left:10px;text-decoration:underline;font-weight:650}
+.till-name{font-size:12px;font-weight:600;color:var(--deep);padding-inline:12px;border-left:1px solid var(--rule)}
+.server-setup{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:14px;margin-bottom:16px;border-left:3px solid var(--accent);background:var(--tint)}
+.server-setup p{flex:1 1 240px}
+.staff-form{display:grid;gap:12px}
+.server-tools .list-row{overflow-wrap:anywhere}
+@media(max-width:760px){
+.access{display:block}
+.entrance{display:flex;flex-direction:row;align-items:center;padding:16px 22px;gap:24px}
+.entrance small{font-size:11px;text-align:right}
+.wordmark{font-size:26px}
+.sign-copy,.till-name{display:none}
+.access-panel{padding:32px 22px}
+#login input{font-size:16px}
+}
+}

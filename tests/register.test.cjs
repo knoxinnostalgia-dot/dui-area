@@ -92,3 +92,15 @@ test('QR encoding supports store addresses and percent-encoded SKU values',()=>{
   assert.ok(qr.getModuleCount()>=21)
   assert.ok(qr.isDark(0,0))
 })
+
+
+test('portable labels contain a plain SKU and ignore ChatGPT preview addresses',()=>{
+  const p={id:'product-1',sku:'SKU-001'}
+  assert.equal(pos.qrPayload(p),'SKU-001')
+  assert.equal(pos.qrPayload(p,'https://chatgpt.com/c/abc'),'SKU-001')
+  assert.equal(pos.qrPayload(p,'http://localhost:8765/'),'SKU-001')
+  const link=new URL(pos.qrPayload(p,'https://store.example/pos/'))
+  assert.equal(link.origin,'https://store.example')
+  assert.equal(link.searchParams.get('sku'),'SKU-001')
+  assert.equal(link.searchParams.get('add'),'product-1')
+})
